@@ -7,7 +7,7 @@
 - [자동 저장] 체크 시 블로그페이 [저장]까지 자동, 해제 시 저장 직전에 멈춤
 
 상품 입력 형식 (상품 사이에는 빈 줄 하나):
-    1983플레이후드(기)
+    상품명
     네이비,오트밀
     05,07,09,11 19,200
     13,15,17 22,400
@@ -30,7 +30,7 @@ from playwright.sync_api import sync_playwright
 APP_DIR = os.path.dirname(os.path.abspath(sys.argv[0]))
 CONFIG_PATH = os.path.join(APP_DIR, "config.json")
 PROFILE_DIR = os.path.join(APP_DIR, "chrome_profile")
-APP_VERSION = "3.3.0"
+APP_VERSION = "3.4.0"
 # 자동 업데이트: GitHub 공개 저장소 "아이디/저장소이름" (config.json 의 update_repo 로도 지정 가능)
 UPDATE_REPO = "caronnuri2-ship-it/blogpay-auto"
 UPDATE_FILES_DEFAULT = ["blogpay_auto.py", "setup_helper.py", "run.bat", "README.txt"]
@@ -141,6 +141,7 @@ SPEC = {
     ],
     "이미지·저장": [
         ("detail_text", "상세 문구 (이지에디터 텍스트, 모든 상품 공통)\n상품에 '상세: …'가 있으면 그 문구를 씀", "text", None, "", ["상세", "상세내용", "설명"]),
+        ("detail_auto", "상세 문구를 비워 두면 '상품명 / 색상 / 사이즈'로 자동 작성", "check", None, True, []),
         ("detail_pos", "상세 문구 위치", "combo", ["사진 위", "사진 아래"], "사진 위", []),
         ("detail_align", "상세 문구 정렬", "combo", ["가운데", "왼쪽", "오른쪽"], "가운데", ["정렬"]),
         ("use_main_image", "대표 이미지 자동 등록", "check", None, True, []),
@@ -198,8 +199,14 @@ FULLWIDTH = str.maketrans({"，": ",", "／": "/", "：": ":", "　": " ", "～"
 NUM_TAIL = re.compile(r"^(.*?)\s*([\d,]+)\s*원?\s*$")
 
 
+PRICE_ONLY = re.compile(r"^(?:가격|판매가)?\s*[:=]?\s*(\d{1,3}(?:,\d{3})+|\d{4,})\s*원?$")
+
+
 def parse_line(line):
     l = line.translate(FULLWIDTH).strip()
+    m = PRICE_ONLY.match(l)
+    if m:  # 사이즈 없이 가격만
+        return ("size", [], int(m.group(1).replace(",", "")))
     m = MAIN_LINE.match(l)
     if m:
         return ("main", m.group(1))
@@ -219,8 +226,7 @@ def parse_line(line):
 
 
 # ---------- 한 줄에 상품 하나 형식 ----------
-# 예) 1983플레이후드(기), 네이비, 오트밀, 5,7,9,11 19200, 13,15,17 22400
-#     basic이너티 네이비, 오트밀, 아이보리, 5,7,9,11 1000, 13,15,17 2000
+# 예) 상품명, 네이비, 오트밀, 5,7,9,11 19200, 13,15,17 22400
 KNOWN_NAMES = []  # 사진 폴더 이름들 (상품명 구분에 사용)
 SIZE_TOK = r"(?:\d{1,3}|\d?X{1,3}[SL]|[A-Za-z]{1,4})"
 GROUP_RE = re.compile(r"(?:^|(?<=[\s,]))(" + SIZE_TOK + r"(?:\s*[,/·|]\s*" + SIZE_TOK + r")*)"
@@ -252,6 +258,17 @@ def cut_known_name(head):
     return best, head[i:]
 
 
+def split_name_colors(head):
+    """'상품명, 네이비, 오트밀' → ('상품명', ['네이비', '오트밀'])"""
+    name, rest = cut_known_name(head)
+    if not name:
+        mm = re.match(r"^([^,]+?)\s*,\s*(.*)$", head)
+        name, rest = (mm.group(1), mm.group(2)) if mm else (head.split()[0], " ".join(head.split()[1:]))
+    rest = rest.strip(" ,;/")
+    colors = [c for c in (re.split(r"\s*[,/·|]\s*", rest) if re.search(r"[,/·|]", rest) else rest.split()) if c]
+    return name.strip(), colors
+
+
 def parse_oneline(line):
     """한 줄 상품이면 표준 형식 줄 목록을, 아니면 None"""
     l = line.translate(FULLWIDTH).strip()
@@ -260,18 +277,18 @@ def parse_oneline(line):
     if m:
         detail, l = m.group(1).strip(), l[:m.start()].strip()
     groups = list(GROUP_RE.finditer(l))
-    if not groups:
-        return None
+    if not groups:  # '상품명, 아이보리, 19900' 처럼 사이즈 없이 가격만
+        m = re.match(r"^(.*?\D)[,\s]+(\d{1,3}(?:,\d{3})+|\d{4,})\s*원?$", l)
+        if not m or not m.group(1).strip(" ,;/") or PRICE_ONLY.match(l):
+            return None
+        name, colors = split_name_colors(m.group(1).strip(" ,;/"))
+        out = [name] + ([",".join(colors)] if colors else []) + [f"가격 {int(m.group(2).replace(',', '')):,}"]
+        return out + ([f"상세: {detail}"] if detail else [])
     head = l[:groups[0].start()].strip(" ,;/")
     if not head:
         return None  # 사이즈 줄(블록 형식)
-    name, rest = cut_known_name(head)
-    if not name:
-        mm = re.match(r"^([^,]+?)\s*,\s*(.*)$", head)
-        name, rest = (mm.group(1), mm.group(2)) if mm else (head.split()[0], " ".join(head.split()[1:]))
-    rest = rest.strip(" ,;/")
-    colors = [c for c in (re.split(r"\s*[,/·|]\s*", rest) if re.search(r"[,/·|]", rest) else rest.split()) if c]
-    out = [name.strip()]
+    name, colors = split_name_colors(head)
+    out = [name]
     if colors:
         out.append(",".join(colors))
     for g in groups:
@@ -360,6 +377,10 @@ def parse_products(text):
     products, errors = [], []
     for lines in split_blocks(text):
         name, rest = lines[0], lines[1:]
+        if not rest and ("," in name.translate(FULLWIDTH) or cut_known_name(name)[0] not in (None, name)):  # 사이즈 없이 '상품명, 색상'만
+            nm, cs = split_name_colors(name.translate(FULLWIDTH).strip())
+            if cs:
+                name, rest = nm, [",".join(cs)]
         p = {"name": name, "colors": [], "groups": [], "main": None, "ov": {},
              "stock": {}, "input": [], "addp": []}
         for l in rest:
@@ -377,17 +398,72 @@ def parse_products(text):
                 err = apply_override(p, key, val)
                 if err:
                     errors.append(f"[{name}] {kind[1]}: {err}")
-        if not p["groups"]:
-            errors.append(f"[{name}] 사이즈/가격 줄이 없습니다. 예) 05,07,09,11 19,200")
-            continue
-        base = min(pr for _, pr in p["groups"])
-        p["base"], p["sizes"], p["add"] = base, [], {}
-        for ss, pr in p["groups"]:
-            for s in ss:
-                p["sizes"].append(s)
-                p["add"][s] = pr - base
+        set_groups(p)  # 사이즈 줄이 없어도 목록에는 남김 (오른쪽 패널에서 직접 고를 수 있게)
         products.append(p)
     return products, errors
+
+
+def auto_detail(p):
+    """상세 문구 자동 작성: 상품명 / 색상 / 사이즈 (한 줄씩)"""
+    lines = [p["name"]]
+    if p["colors"]:
+        lines.append("색상 : " + ", ".join(p["colors"]))
+    if p["sizes"]:
+        lines.append("사이즈 : " + ", ".join(p["sizes"]))
+    return "\n".join(lines)
+
+
+def set_groups(p, base=None, adds=None):
+    """사이즈 묶음 → 판매가(base)·사이즈 목록·추가금액. adds=[(사이즈들, 추가금액)]이면 그 값 그대로 사용"""
+    if adds is not None:
+        p["base"] = int(base or 0)
+        p["groups"] = [(list(ss), p["base"] + int(a)) for ss, a in adds]
+    else:
+        p["base"] = min((pr for _, pr in p["groups"]), default=None)
+    p["sizes"], p["add"] = [], {}
+    for ss, pr in p["groups"]:
+        for s in ss:
+            if s not in p["add"]:
+                p["sizes"].append(s)
+            p["add"][s] = pr - p["base"]
+
+
+# ---------- 사이즈 범위 고르기 (5호부터 11호까지)
+SIZE_CHOICES = [str(n) for n in range(1, 30, 2)] + [str(n) for n in range(80, 171, 10)] + \
+               ["XS", "S", "M", "L", "XL", "2XL", "3XL", "FREE"]
+LETTER_SIZES = ["XXS", "XS", "S", "M", "L", "XL", "2XL", "3XL", "4XL"]
+
+
+def SIZE_ORDER(s):
+    s = str(s).upper()
+    if s.isdigit():
+        return int(s)
+    return 1000 + (LETTER_SIZES.index(s) if s in LETTER_SIZES else 99)
+
+
+def size_range(a, b, pad=False):
+    """'5'~'11' → ['5','7','9','11'] · 'S'~'L' → ['S','M','L'] · '5,7,9'(b 비움) → 그대로. 실패하면 ValueError"""
+    a, b = a.translate(FULLWIDTH).strip().upper().replace("호", ""), b.translate(FULLWIDTH).strip().upper().replace("호", "")
+    fmt = (lambda n: f"{n:02d}" if pad and n < 10 else str(n))
+    if not b or a == b or re.search(r"[\s,/·|]", a):
+        out = [s for s in SIZE_SPLIT.split(a) if s]
+        if not out:
+            raise ValueError("시작 사이즈를 고르거나 입력해 주세요.")
+        return [fmt(int(s)) if s.isdigit() else s for s in out]
+    alias = {"XXL": "2XL", "XXXL": "3XL"}
+    a, b = alias.get(a, a), alias.get(b, b)
+    if a.isdigit() and b.isdigit():
+        x, y = int(a), int(b)
+        if x > y:
+            x, y = y, x
+        step = 10 if x >= 50 else (2 if x % 2 == y % 2 else 1)
+        if (y - x) // step > 40:
+            raise ValueError("범위가 너무 넓어요.")
+        return [fmt(n) for n in range(x, y + 1, step)]
+    if a in LETTER_SIZES and b in LETTER_SIZES:
+        i, j = sorted((LETTER_SIZES.index(a), LETTER_SIZES.index(b)))
+        return LETTER_SIZES[i:j + 1]
+    raise ValueError(f"'{a}'부터 '{b}'까지는 범위로 만들 수 없어요. 숫자끼리 또는 S·M·L끼리 골라 주세요.")
 
 
 def apply_override(p, key, val):
@@ -495,15 +571,7 @@ def pick_main_image(numbered, override):
         for p in numbered:
             if want and numkey(os.path.basename(p)) == int(want):
                 return p
-    portraits = []
-    for p in numbered:
-        try:
-            with Image.open(p) as im:
-                if im.height > im.width:
-                    portraits.append(p)
-        except Exception:
-            pass
-    return portraits[-1] if portraits else (numbered[0] if numbered else None)
+    return numbered[0] if numbered else None  # 자동 = 첫 번째 사진
 
 
 # ================================================================ 페이지에 넘길 값 만들기
@@ -516,7 +584,8 @@ def build_payload(prod, s):
     opts = []
     if prod["colors"]:
         opts.append(["색상", prod["colors"]])
-    opts.append(["사이즈", prod["sizes"]])
+    if prod["sizes"]:
+        opts.append(["사이즈", prod["sizes"]])
     split_path = lambda t: [x.strip() for x in re.split(r"\s*>\s*", t or "") if x.strip()]
     ship_code = {"기본 배송비": "10", "무료 배송": "9", "개별 배송비": "1"}[s["ship_type"]]
     sale = lambda t: (t.strip().split() + ["", ""])[:2] if t else ["", ""]
@@ -604,6 +673,8 @@ async (P) => {
 
   // ---- 옵션
   const O = P.opt;
+  if (!O.titles.length) { radio('useOption', '0'); log.push('옵션: 없음 (색상·사이즈 없이 판매가만)'); }
+  else {
   radio('useOption', '1'); await w(300); radio('useNewOption', '1'); await w(300);
   await openRow('옵션'); radio('optionSection', '1'); radio('optionState', String(O.type)); await w(500);
   for (let i = 0; i < O.titles.length; i++) {
@@ -633,6 +704,7 @@ async (P) => {
     });
     radio('invenShow', O.invenShow); radio('priceState', '0');
     log.push('재고옵션: ' + v1.length + '개 조합, 기본 재고 ' + O.stockDefault + (custom.length ? ', 개별: ' + custom.join(', ') : ''));
+  }
   }
   if (P.inputOpts.length) {
     radio('useInputOption', '1'); await w(400);
@@ -834,7 +906,28 @@ class Runner(threading.Thread):
             self.log("  ⚠ 상세 문구 정렬 버튼을 누르지 못했습니다 (문구는 입력됨)")
         self.log(f"  상세 문구({align} 정렬): {text.splitlines()[0][:30]}{'…' if len(text) > 30 else ''}")
 
+    def ensure_easy_editor(self, page):
+        """상품설명이 '기본에디터'로 되어 있으면 이지에디터 버튼이 숨겨지므로 '이지에디터'로 바꿈"""
+        switched = page.evaluate("""() => {
+            const d = [...document.querySelectorAll('div.btnDownWrap')].find(d =>
+                (d.closest('tr')?.querySelector('th')?.innerText || '').trim().startsWith('상품설명'));
+            if (d) { const det = d.closest('tr').nextElementSibling;
+                     if (det && getComputedStyle(det).display === 'none') jQuery(d).trigger('click'); }
+            const r = document.querySelector('#ch_editor2') || document.querySelector('[name=ch_editor][value="2"]');
+            if (!r || r.checked) return false;
+            const c = window.confirm; window.confirm = () => true;  // '에디터를 바꾸면…' 확인창은 '예'
+            try { r.click(); if (!r.checked) { r.checked = true; jQuery(r).trigger('change'); } }
+            finally { window.confirm = c; }
+            return true; }""")
+        if switched:
+            self.log("  상품설명 에디터: 기본에디터 → 이지에디터로 바꿨습니다")
+        try:
+            page.wait_for_selector('#easyRegistBtn', state="visible", timeout=10000)
+        except Exception:
+            raise RuntimeError("이지에디터 버튼이 보이지 않습니다. 상품설명 칸에서 '이지에디터'가 선택돼 있는지 확인해 주세요.")
+
     def fill_editor(self, page, all_imgs, text="", text_pos="사진 위", text_align="가운데"):
+        self.ensure_easy_editor(page)
         page.locator('#easyRegistBtn').scroll_into_view_if_needed()
         with page.expect_popup() as pi:
             page.click('#easyRegistBtn')
@@ -1145,7 +1238,8 @@ class App:
         self.vars = {}
         self.texts = []          # 테마 색을 직접 입혀야 하는 tk.Text 들
         self.canvases = []
-        self.extras = {}         # 상품별 선택값: {상품명: {detail, align, pos, main}}
+        self.extras = {}         # 상품별 선택값: {상품명: {detail, align, pos, main, sz}}
+        self.cur_groups, self.pad_sizes = [], False
         self.products = []
         self.current = None
         self._refresh_job = None
@@ -1238,9 +1332,12 @@ class App:
         for w in (self.header, self.h_title, self.h_sub):
             w.configure(bg=p["head_bg"], fg=p["head_fg"]) if w is not self.header else w.configure(bg=p["head_bg"])
         for t in self.texts:
-            t.configure(bg=p["text_bg"], fg=p["text_fg"], insertbackground=p["text_fg"], relief="flat",
-                        highlightthickness=1, highlightbackground=p["border"], highlightcolor=p["accent"],
-                        selectbackground=p["accent"], selectforeground="#ffffff", padx=8, pady=6)
+            kw = dict(bg=p["text_bg"], fg=p["text_fg"], relief="flat",
+                      highlightthickness=1, highlightbackground=p["border"], highlightcolor=p["accent"],
+                      selectbackground=p["accent"], selectforeground="#ffffff")
+            if not isinstance(t, tk.Listbox):
+                kw.update(insertbackground=p["text_fg"], padx=8, pady=6)
+            t.configure(**kw)
         for c in self.canvases:
             c.configure(bg=bg)
         self.h_ver.configure(bg=p["head_bg"], fg=p["head_fg"])
@@ -1340,22 +1437,88 @@ class App:
 
         pane = ttk.PanedWindow(frm, orient="horizontal")  # (아래쪽 실행줄·진행상황을 먼저 배치한 뒤 pack)
 
-        # ---- 왼쪽: 붙여넣기
-        left = ttk.LabelFrame(pane, text="  ① 상품 정보 붙여넣기  ", padding=10)
-        tip = ttk.Frame(left); tip.pack(fill="x")
+        # ---- 왼쪽: 간편 입력 / 붙여넣기
+        left = ttk.LabelFrame(pane, text="  ① 상품 정보 입력  ", padding=(8, 6, 8, 8))
+        self.lnb = ttk.Notebook(left)
+        self.lnb.pack(fill="both", expand=True)
+
+        # [간편 입력] 폴더 클릭 → 상품명 자동, 색상, 사이즈 고르기/직접 쓰기, 가격
+        ez = ttk.Frame(self.lnb, padding=(8, 8, 8, 4))
+        self.lnb.add(ez, text="  간편 입력  ")
+        fl = ttk.Frame(ez); fl.pack(fill="x")
+        ttk.Label(fl, text="상품 폴더", style="Title.TLabel").pack(side="left")
+        ttk.Label(fl, text="클릭 → 상품명 자동 · ✔ 추가됨", style="Muted.TLabel").pack(side="left", padx=8)
+        self.ffilter = tk.StringVar()
+        fe = ttk.Entry(fl, textvariable=self.ffilter, width=12)
+        fe.pack(side="right")
+        ttk.Label(fl, text="검색", style="Muted.TLabel").pack(side="right", padx=4)
+        self.ffilter.trace_add("write", lambda *a: self.fill_folder_list())
+        lbf = ttk.Frame(ez); lbf.pack(fill="both", expand=True, pady=(4, 6))
+        self.flist = tk.Listbox(lbf, height=4, font=(FONT, 10), activestyle="none", exportselection=False,
+                                relief="flat", highlightthickness=1)
+        fsb = ttk.Scrollbar(lbf, command=self.flist.yview)
+        self.flist.configure(yscrollcommand=fsb.set)
+        self.flist.pack(side="left", fill="both", expand=True)
+        fsb.pack(side="right", fill="y")
+        self.flist.bind("<<ListboxSelect>>", lambda e: self.pick_folder_item())
+        self.texts.append(self.flist)
+
+        g = ttk.Frame(ez); g.pack(fill="x")
+        self.fname, self.fcolor = tk.StringVar(), tk.StringVar()
+        ttk.Label(g, text="상품명").grid(row=0, column=0, sticky="w", pady=2)
+        ttk.Entry(g, textvariable=self.fname).grid(row=0, column=1, columnspan=7, sticky="ew", pady=2)
+        ttk.Label(g, text="색상").grid(row=1, column=0, sticky="w", pady=2)
+        self.fcolor_ent = ttk.Entry(g, textvariable=self.fcolor)
+        self.fcolor_ent.grid(row=1, column=1, columnspan=7, sticky="ew", pady=2)
+        ttk.Label(g, text="사이즈").grid(row=2, column=0, sticky="w", pady=2)
+        self.ffrom, self.fto, self.fprice = tk.StringVar(), tk.StringVar(), tk.StringVar()
+        szr = ttk.Frame(g); szr.grid(row=2, column=1, columnspan=7, sticky="w", pady=2)
+        ttk.Combobox(szr, textvariable=self.ffrom, values=SIZE_CHOICES, width=6).pack(side="left")
+        ttk.Label(szr, text="호부터").pack(side="left", padx=(4, 10))
+        ttk.Combobox(szr, textvariable=self.fto, values=SIZE_CHOICES, width=6).pack(side="left")
+        ttk.Label(szr, text="호까지").pack(side="left", padx=(4, 0))
+        ttk.Label(g, text="가격").grid(row=3, column=0, sticky="w", pady=2)
+        prr = ttk.Frame(g); prr.grid(row=3, column=1, columnspan=7, sticky="w", pady=2)
+        pe = ttk.Entry(prr, textvariable=self.fprice, width=12)
+        pe.pack(side="left")
+        pe.bind("<Return>", lambda e: self.form_add_row())
+        ttk.Label(prr, text="원").pack(side="left", padx=(4, 10))
+        ttk.Button(prr, text="+ 사이즈·가격 추가", command=self.form_add_row).pack(side="left")
+        g.columnconfigure(7, weight=1)
+        g.columnconfigure(1, minsize=10)
+
+        rf = ttk.Frame(ez); rf.pack(fill="x", pady=(4, 2))
+        self.frows = []
+        self.frow_list = tk.Listbox(rf, height=2, font=(FONT, 10), activestyle="none", relief="flat",
+                                    highlightthickness=1)
+        self.frow_list.pack(side="left", fill="x", expand=True)
+        self.texts.append(self.frow_list)
+        ttk.Button(rf, text="선택 삭제", command=self.form_del_row).pack(side="left", padx=(6, 0), anchor="n")
+        df = ttk.Frame(ez); df.pack(fill="x", pady=(2, 2))
+        ttk.Label(df, text="또는 직접").pack(side="left")
+        self.fdirect = tk.StringVar()
+        ttk.Entry(df, textvariable=self.fdirect).pack(side="left", fill="x", expand=True, padx=6)
+        ab = ttk.Frame(ez); ab.pack(fill="x", pady=(4, 0))
+        ttk.Label(ab, text="예) 5,7,9 15000 / 11,13 17000", style="Muted.TLabel").pack(side="left")
+        ttk.Button(ab, text="목록에 추가  ▶", style="Accent.TButton", command=self.form_submit).pack(side="right")
+        ttk.Button(ab, text="칸 비우기", command=self.form_clear).pack(side="right", padx=6)
+
+        # [붙여넣기] 기존 방식
+        pt = ttk.Frame(self.lnb, padding=(8, 8, 8, 4))
+        self.lnb.add(pt, text="  붙여넣기  ")
+        tip = ttk.Frame(pt); tip.pack(fill="x")
         ttk.Label(tip, text="한 줄에 상품 하나 · 여러 개 나열 OK", style="Muted.TLabel").pack(side="left")
         ttk.Button(tip, text="입력 예시", command=self.show_help).pack(side="right")
-        tbox = ttk.Frame(left); tbox.pack(fill="both", expand=True, pady=(6, 6))
+        tbox = ttk.Frame(pt); tbox.pack(fill="both", expand=True, pady=(6, 6))
         self.txt = self.make_text(tbox, height=10, width=40)
         sb = ttk.Scrollbar(tbox, command=self.txt.yview)
         self.txt.configure(yscrollcommand=sb.set)
         self.txt.pack(side="left", fill="both", expand=True)
         sb.pack(side="right", fill="y")
-        self.txt.insert("1.0", self.cfg.get("last_input") or
-                        "1983플레이후드(기), 네이비, 오트밀, 5,7,9,11 19200, 13,15,17 22400\n")
+        self.txt.insert("1.0", self.cfg.get("last_input") or "")
         self.txt.bind("<<Paste>>", lambda e: self.root.after(60, self.tidy_input))
         self.txt.bind("<KeyRelease>", lambda e: self.schedule_refresh())
-        lb = ttk.Frame(left); lb.pack(fill="x")
+        lb = ttk.Frame(pt); lb.pack(fill="x")
         ttk.Button(lb, text="입력 정리 (쉼표 형식으로)", command=self.tidy_input).pack(side="left")
         ttk.Button(lb, text="모두 지우기", command=self.clear_input).pack(side="right")
         pane.add(left, weight=1)
@@ -1363,7 +1526,7 @@ class App:
         # ---- 오른쪽: 인식된 상품 + 상품별 설정
         right = ttk.LabelFrame(pane, text="  ② 인식된 상품 · 상품별 상세 설정  ", padding=10)
         cols = ("colors", "price", "detail")
-        self.tree = ttk.Treeview(right, columns=cols, show="tree headings", height=5, selectmode="browse")
+        self.tree = ttk.Treeview(right, columns=cols, show="tree headings", height=4, selectmode="browse")
         self.tree.heading("#0", text="상품명")
         self.tree.heading("colors", text="색상")
         self.tree.heading("price", text="판매가 / 사이즈")
@@ -1375,17 +1538,76 @@ class App:
         self.tree.pack(fill="x")
         self.tree.bind("<<TreeviewSelect>>", lambda e: self.on_select())
 
-        box = ttk.Frame(right, padding=(0, 8, 0, 0))
-        box.pack(fill="both", expand=True)
-        self.sel_label = ttk.Label(box, text="상품을 선택하면 상세 문구·정렬·대표 이미지를 고를 수 있어요", style="Sel.TLabel")
-        self.sel_label.grid(row=0, column=0, columnspan=4, sticky="w", pady=(0, 8))
+        self.sel_label = ttk.Label(right, text="상품을 선택하면 사이즈·가격·상세 문구를 고칠 수 있어요", style="Sel.TLabel")
+        self.sel_label.pack(fill="x", pady=(6, 2))
+        self.pnb = ttk.Notebook(right)
+        self.pnb.pack(fill="both", expand=True)
 
+        # ---- 탭 1: 사이즈 · 가격 · 색상 (인식이 틀렸을 때 직접 고치기)
+        sz = ttk.Frame(self.pnb, padding=(8, 8, 8, 4))
+        self.pnb.add(sz, text="  사이즈 · 가격 · 색상  ")
+        self.color_var = tk.StringVar()
+        self.base_var = tk.StringVar()
+        top = ttk.Frame(sz); top.grid(row=0, column=0, columnspan=6, sticky="w")
+        ttk.Label(top, text="색상").pack(side="left", padx=(0, 8))
+        self.color_ent = ttk.Entry(top, textvariable=self.color_var, width=24)
+        self.color_ent.pack(side="left")
+        self.color_ent.bind("<KeyRelease>", lambda e: self.save_sizes())
+        ttk.Label(top, text="판매가").pack(side="left", padx=(18, 8))
+        self.base_ent = ttk.Entry(top, textvariable=self.base_var, width=10)
+        self.base_ent.pack(side="left")
+        self.base_ent.bind("<KeyRelease>", lambda e: self.save_sizes())
+        ttk.Label(top, text="원", style="Muted.TLabel").pack(side="left", padx=4)
+        gf = ttk.Frame(sz); gf.grid(row=2, column=0, columnspan=6, sticky="nsew", pady=(6, 4))
+        self.gtree = ttk.Treeview(gf, columns=("add", "total"), show="tree headings", height=3, selectmode="browse")
+        self.gtree.heading("#0", text="사이즈")
+        self.gtree.heading("add", text="추가금액")
+        self.gtree.heading("total", text="최종 가격")
+        self.gtree.column("#0", width=170, minwidth=100)
+        self.gtree.column("add", width=80, anchor="e", stretch=False)
+        self.gtree.column("total", width=90, anchor="e", stretch=False)
+        self.gtree.pack(side="left", fill="both", expand=True)
+        self.gtree.bind("<<TreeviewSelect>>", lambda e: self.load_group())
+        self.gtree.bind("<Delete>", lambda e: self.del_group())
+        gb = ttk.Frame(gf); gb.pack(side="left", fill="y", padx=(8, 0))
+        self.gbtns = [ttk.Button(gb, text="선택 삭제", command=self.del_group),
+                      ttk.Button(gb, text="모두 비우기", command=self.clear_groups),
+                      ttk.Button(gb, text="붙여넣은 값으로", command=self.revert_sizes)]
+        for b in self.gbtns:
+            b.pack(fill="x", pady=(0, 3))
+
+        rf = ttk.Frame(sz); rf.grid(row=3, column=0, columnspan=6, sticky="w", pady=(2, 0))
+        self.sz_from, self.sz_to, self.sz_add = tk.StringVar(), tk.StringVar(), tk.StringVar(value="0")
+        self.from_cb = ttk.Combobox(rf, textvariable=self.sz_from, values=SIZE_CHOICES, width=5)
+        self.from_cb.pack(side="left")
+        ttk.Label(rf, text="호부터").pack(side="left", padx=(4, 8))
+        self.to_cb = ttk.Combobox(rf, textvariable=self.sz_to, values=SIZE_CHOICES, width=5)
+        self.to_cb.pack(side="left")
+        ttk.Label(rf, text="호까지").pack(side="left", padx=(4, 12))
+        ttk.Label(rf, text="추가금액").pack(side="left", padx=(0, 4))
+        self.add_ent = ttk.Entry(rf, textvariable=self.sz_add, width=7)
+        self.add_ent.pack(side="left")
+        self.add_ent.bind("<Return>", lambda e: self.add_group())
+        ttk.Label(rf, text="원").pack(side="left", padx=(3, 10))
+        self.gbtns += [ttk.Button(rf, text="추가", style="Accent.TButton", command=self.add_group),
+                       ttk.Button(rf, text="바꾸기", command=lambda: self.add_group(replace=True))]
+        self.gbtns[-2].pack(side="left")
+        self.gbtns[-1].pack(side="left", padx=6)
+        ttk.Label(sz, text="인식이 틀렸을 때만 고치세요 · 사이즈는 비워도 OK (판매가만 등록) · 시작 칸에 '5,7,9'처럼 써도 OK",
+                  style="Muted.TLabel").grid(row=4, column=0, columnspan=6, sticky="w", pady=(4, 0))
+        sz.columnconfigure(5, weight=1)
+        sz.rowconfigure(2, weight=1)
+
+        # ---- 탭 2: 상세 문구 · 대표 이미지
+        box = ttk.Frame(self.pnb, padding=(8, 8, 8, 4))
+        self.pnb.add(box, text="  상세 문구 · 대표 이미지  ")
         ttk.Label(box, text="상세 문구").grid(row=1, column=0, sticky="nw", padx=(0, 10))
         self.detail = self.make_text(box, height=4, size=10)
         self.detail.grid(row=1, column=1, columnspan=3, sticky="nsew")
         self.detail.bind("<KeyRelease>", lambda e: self.save_extra())
-        ttk.Label(box, text="비워 두면 [이미지·저장] 탭의 공통 문구를 사용합니다", style="Muted.TLabel").grid(
-            row=2, column=1, columnspan=3, sticky="w", pady=(2, 8))
+        dh = ttk.Frame(box); dh.grid(row=2, column=1, columnspan=3, sticky="ew", pady=(2, 8))
+        ttk.Label(dh, text="비워 두면 '상품명 / 색상 / 사이즈'로 자동 작성돼요", style="Muted.TLabel").pack(side="left")
+        ttk.Button(dh, text="자동 문구 보기·고치기", command=self.fill_auto_detail).pack(side="right")
 
         self.align = tk.StringVar(value="가운데")
         self.pos = tk.StringVar(value="사진 위")
@@ -1398,7 +1620,7 @@ class App:
         for v in ("사진 위", "사진 아래"):
             ttk.Radiobutton(af, text=v, value=v, variable=self.pos, command=self.save_extra).pack(side="left", padx=(0, 10))
 
-        self.main_img = tk.StringVar(value="자동 (전신 모델컷)")
+        self.main_img = tk.StringVar(value="자동 (첫 번째 사진)")
         ttk.Label(box, text="대표 이미지").grid(row=4, column=0, sticky="w", padx=(0, 10))
         mf = ttk.Frame(box); mf.grid(row=4, column=1, columnspan=3, sticky="w", pady=(6, 0))
         self.main_combo = ttk.Combobox(mf, textvariable=self.main_img, state="readonly", width=18)
@@ -1407,6 +1629,7 @@ class App:
         ttk.Button(mf, text="모든 상품에 이 문구 적용", command=self.apply_all).pack(side="left", padx=(12, 0))
         ttk.Button(mf, text="초기화", command=self.reset_extra).pack(side="left", padx=6)
         box.columnconfigure(3, weight=1)
+        box.rowconfigure(1, weight=1)
         self.set_detail_enabled(False)
         pane.add(right, weight=1)
 
@@ -1429,7 +1652,7 @@ class App:
         run.pack(side="bottom", fill="x")
         pane.pack(fill="both", expand=True)
         lbox = ttk.Frame(lf); lbox.pack(fill="both", expand=True)
-        self.logbox = self.make_text(lbox, height=5, size=10, state="disabled")
+        self.logbox = self.make_text(lbox, height=4, size=10, state="disabled")
         lsb = ttk.Scrollbar(lbox, command=self.logbox.yview)
         self.logbox.configure(yscrollcommand=lsb.set)
         self.logbox.pack(side="left", fill="both", expand=True)
@@ -1459,15 +1682,15 @@ class App:
                                                "align": p["ov"].get("detail_align", self.setting("detail_align")),
                                                "pos": p["ov"].get("detail_pos", self.setting("detail_pos")),
                                                "main": f"{p['main']}번 사진" if p["main"] else ""}
-            sizes = f"{p['base']:,}원 · " + ",".join(p["sizes"])
-            if len(sizes) > 28:
-                sizes = sizes[:27] + "…"
+            colors, sizes = self.row_texts(p)
             has = bool(ex and ex.get("detail", "").strip())
-            mark = "✔ " + ex["align"] if has else ("공통" if str(self.setting("detail_text")).strip() else "-")
+            mark = "✔ " + ex["align"] if has else ("공통" if str(self.setting("detail_text")).strip()
+                                                   else ("자동" if self.setting("detail_auto") else "-"))
             iid = p["name"] if not self.tree.exists(p["name"]) else f'{p["name"]}#{len(self.tree.get_children())}'
-            self.tree.insert("", "end", iid=iid, text=p["name"], values=(",".join(p["colors"]) or "-", sizes, mark),
+            self.tree.insert("", "end", iid=iid, text=p["name"], values=(colors, sizes, mark),
                              tags=("has",) if has else ())
         self.count_label.configure(text=f"인식된 상품 {len(products)}개" if products else "")
+        self.fill_folder_list()
         if keep and self.tree.exists(keep):
             self.tree.selection_set(keep)
         elif not products:
@@ -1477,6 +1700,174 @@ class App:
     def set_detail_enabled(self, on):
         self.detail.configure(state="normal" if on else "disabled")
         self.main_combo.configure(state="readonly" if on else "disabled")
+        st = "normal" if on else "disabled"
+        for w in [self.color_ent, self.base_ent, self.add_ent, self.from_cb, self.to_cb] + self.gbtns:
+            w.configure(state=st)
+
+    # ---------------- 사이즈 · 가격 · 색상 직접 고치기
+    def fill_auto_detail(self):
+        """자동으로 들어갈 문구를 상세 칸에 채워서 보여 줌 (여기서 고치면 그 문구로 등록)"""
+        p = self.product_of(self.current) if self.current else None
+        if not p:
+            return
+        q = dict(p)
+        colors, base, groups, _ = self.effective(p)
+        q["colors"], q["sizes"] = colors, [x for ss, _ in groups for x in ss]
+        self.detail.delete("1.0", "end")
+        self.detail.insert("1.0", auto_detail(q))
+        self.save_extra()
+
+    def product_of(self, name):
+        return next((p for p in self.products if p["name"] == name), None)
+
+    def effective(self, p):
+        """붙여넣은 값 + 오른쪽에서 고친 값 → (색상, 판매가, [(사이즈들, 추가금액)], 고쳤는지)"""
+        sz = (self.extras.get(p["name"]) or {}).get("sz")
+        if sz:
+            return sz["colors"], sz["base"], [(list(a), b) for a, b in sz["groups"]], True
+        base = p["base"]
+        return p["colors"], base, [(list(ss), pr - base) for ss, pr in p["groups"] if ss], False
+
+    def row_texts(self, p):
+        colors, base, groups, edited = self.effective(p)
+        if base is None:
+            txt = "⚠ 가격 없음 — 클릭해서 입력"
+        elif not groups:
+            txt = f"{base:,}원 · 사이즈 없음"
+        else:
+            txt = f"{base:,}원 · " + ",".join(s for ss, _ in groups for s in ss)
+            if len(txt) > 28:
+                txt = txt[:27] + "…"
+        return ("✎ " if edited else "") + (",".join(colors) or "-"), ("✎ " if edited else "") + txt
+
+    def update_row(self):
+        p = self.product_of(self.current)
+        if not p:
+            return
+        for iid in self.tree.get_children():
+            if self.tree.item(iid, "text") == self.current:
+                vals = list(self.tree.item(iid, "values"))
+                vals[0], vals[1] = self.row_texts(p)
+                self.tree.item(iid, values=vals)
+
+    def load_sizes(self, p):
+        colors, base, groups, _ = self.effective(p)
+        self.cur_groups = [[list(ss), a] for ss, a in groups]
+        self.color_var.set(", ".join(colors))
+        self.base_var.set(f"{base:,}" if base is not None else "")
+        self.pad_sizes = any(len(s) == 2 and s.startswith("0") for ss, _ in groups for s in ss)
+        self.show_groups()
+
+    def show_groups(self, select=None):
+        self.gtree.delete(*self.gtree.get_children())
+        base = int(num(self.base_var.get()) or 0)
+        for i, (ss, a) in enumerate(self.cur_groups):
+            self.gtree.insert("", "end", iid=str(i), text=",".join(ss), values=(f"+{a:,}", f"{base + a:,}원"))
+        if select is not None and self.gtree.exists(str(select)):
+            self.gtree.selection_set(str(select))
+            self.gtree.see(str(select))
+
+    def save_sizes(self):
+        if not self.current:
+            return
+        p = self.product_of(self.current)
+        b = num(self.base_var.get())
+        base = int(float(b)) if b else None
+        colors = [c for c in COLOR_SPLIT.split(self.color_var.get().translate(FULLWIDTH).strip()) if c]
+        groups = [[list(ss), int(a)] for ss, a in self.cur_groups]
+        ex = self.extras.setdefault(self.current, {})
+        ex.pop("sz", None)
+        if p:
+            o_colors, o_base, o_groups, _ = self.effective(p)
+            if colors == o_colors and base == o_base and groups == [[list(a), b] for a, b in o_groups]:
+                self.update_row()
+                self.show_groups_totals()
+                return  # 붙여넣은 값과 같으면 '고침' 표시 안 함
+        ex["sz"] = {"colors": colors, "base": base, "groups": groups}
+        self.update_row()
+        self.show_groups_totals()
+
+    def show_groups_totals(self):
+        base = int(num(self.base_var.get()) or 0)
+        for i, (ss, a) in enumerate(self.cur_groups):
+            if self.gtree.exists(str(i)):
+                self.gtree.item(str(i), values=(f"+{a:,}", f"{base + a:,}원"))
+
+    def load_group(self):
+        sel = self.gtree.selection()
+        if not sel:
+            return
+        ss, a = self.cur_groups[int(sel[0])]
+        try:
+            is_range = len(ss) > 1 and ss == size_range(ss[0], ss[-1], self.pad_sizes)
+        except ValueError:
+            is_range = False
+        if is_range:
+            self.sz_from.set(ss[0]); self.sz_to.set(ss[-1])
+        else:
+            self.sz_from.set(",".join(ss)); self.sz_to.set("")
+        self.sz_add.set(f"{a:,}")
+
+    def add_group(self, replace=False):
+        if not self.current:
+            return
+        try:
+            sizes = size_range(self.sz_from.get(), self.sz_to.get(), self.pad_sizes)
+        except ValueError as e:
+            messagebox.showwarning("사이즈", str(e))
+            return
+        a = num(self.sz_add.get())
+        add = int(float(a)) if a else 0
+        sel = self.gtree.selection()
+        idx = int(sel[0]) if replace and sel else None
+        if replace and idx is None:
+            messagebox.showinfo("사이즈", "바꿀 줄을 목록에서 먼저 클릭해 주세요.")
+            return
+        if not num(self.base_var.get()):
+            messagebox.showinfo("사이즈", "판매가(가장 싼 사이즈 가격)를 먼저 입력해 주세요.")
+            self.base_ent.focus_set()
+            return
+        moved = []
+        for i, g in enumerate(self.cur_groups):  # 다른 줄에 같은 사이즈가 있으면 이 줄로 옮김
+            if i == idx:
+                continue
+            keep = [s for s in g[0] if nospace(s).lstrip("0") not in [nospace(x).lstrip("0") for x in sizes]]
+            moved += [s for s in g[0] if s not in keep]
+            g[0] = keep
+        if idx is not None:
+            self.cur_groups[idx] = [sizes, add]
+        else:
+            self.cur_groups.append([sizes, add])
+            idx = len(self.cur_groups) - 1
+        target = self.cur_groups[idx]
+        self.cur_groups = [g for g in self.cur_groups if g[0]]
+        self.cur_groups.sort(key=lambda g: (g[1], SIZE_ORDER(g[0][0])))
+        self.show_groups(select=self.cur_groups.index(target))
+        self.save_sizes()
+        if moved:
+            self.log(f"[{self.current}] 사이즈 {','.join(moved)} 은(는) 다른 줄에 있어서 새 줄로 옮겼습니다.")
+        self.sz_from.set(""); self.sz_to.set(""); self.sz_add.set("0")
+
+    def del_group(self):
+        sel = self.gtree.selection()
+        if sel:
+            del self.cur_groups[int(sel[0])]
+            self.show_groups()
+            self.save_sizes()
+
+    def clear_groups(self):
+        if self.cur_groups and messagebox.askyesno("사이즈", "이 상품의 사이즈 목록을 모두 비울까요?"):
+            self.cur_groups = []
+            self.show_groups()
+            self.save_sizes()
+
+    def revert_sizes(self):
+        if self.current:
+            (self.extras.get(self.current) or {}).pop("sz", None)
+            p = self.product_of(self.current)
+            if p:
+                self.load_sizes(p)
+            self.update_row()
 
     def on_select(self):
         sel = self.tree.selection()
@@ -1485,15 +1876,19 @@ class App:
         name = self.tree.item(sel[0], "text")
         self.current = name
         self.set_detail_enabled(True)
-        ex = self.extras.get(name) or {"detail": "", "align": self.setting("detail_align"),
-                                       "pos": self.setting("detail_pos"), "main": ""}
+        ex = self.extras.get(name) or {}
+        ex = {"detail": ex.get("detail", ""), "align": ex.get("align") or self.setting("detail_align"),
+              "pos": ex.get("pos") or self.setting("detail_pos"), "main": ex.get("main", "")}
         self.sel_label.configure(text=f"선택한 상품:  {name}")
+        p = self.product_of(name)
+        if p:
+            self.load_sizes(p)
         self.detail.delete("1.0", "end")
         self.detail.insert("1.0", ex.get("detail", ""))
         self.align.set(ex.get("align") or "가운데")
         self.pos.set(ex.get("pos") or "사진 위")
         # 대표 이미지 선택지: 폴더 안 번호 사진
-        choices = ["자동 (전신 모델컷)"]
+        choices = ["자동 (첫 번째 사진)"]
         folder = os.path.join(self.folder.get().strip(), match_folder(name) or name)
         try:
             numbered, _ = folder_images(folder)
@@ -1506,9 +1901,9 @@ class App:
     def save_extra(self):
         if not self.current:
             return
-        self.extras[self.current] = {"detail": self.detail.get("1.0", "end").strip(), "align": self.align.get(),
-                                     "pos": self.pos.get(),
-                                     "main": "" if self.main_img.get().startswith("자동") else self.main_img.get()}
+        self.extras.setdefault(self.current, {}).update(
+            detail=self.detail.get("1.0", "end").strip(), align=self.align.get(), pos=self.pos.get(),
+            main="" if self.main_img.get().startswith("자동") else self.main_img.get())
         has = bool(self.extras[self.current]["detail"])
         for iid in self.tree.get_children():
             if self.tree.item(iid, "text") == self.current:
@@ -1529,7 +1924,9 @@ class App:
 
     def reset_extra(self):
         if self.current:
-            self.extras.pop(self.current, None)
+            ex = self.extras.get(self.current) or {}
+            for k in ("detail", "align", "pos", "main"):
+                ex.pop(k, None)
             self.on_select()
             self.refresh_products(force=True)
 
@@ -1605,14 +2002,19 @@ class App:
     def show_help(self):
         messagebox.showinfo("입력 예시", (
             "[한 줄에 상품 하나 — 여러 개를 줄줄이 붙여넣기]\n"
-            "1983플레이후드(기), 네이비, 오트밀, 5,7,9,11 19200, 13,15,17 22400\n"
-            "basic이너티 네이비, 오트밀, 5,7,9,11 1000, 13,15,17 2000\n"
-            "나시_레이어드T, 핑크,블랙 5,7,9,11 1000, 13,15,17 2000\n\n"
+            "상품명, 네이비, 오트밀, 5,7,9,11 19200, 13,15,17 22400\n"
+            "상품명, 핑크, 블랙, 5,7,9,11 15000, 13,15,17 17000\n"
+            "상품명, 아이보리, 19900      ← 사이즈 없이 가격만 써도 됩니다\n\n"
             "· 상품명은 사진 폴더 이름으로 알아봅니다 ('(기)' 생략, 띄어쓰기 달라도 OK)\n"
             "· 붙여넣으면 오른쪽 '인식된 상품'에 목록이 생깁니다.\n"
-            "· 상품을 클릭해서 상세 문구, 정렬, 위치, 대표 이미지를 고르세요.\n\n"
+            "· [간편 입력] 탭에서는 폴더를 클릭 → 색상 → 사이즈·가격만 넣고 [목록에 추가]를 누르면 됩니다.\n"
+            "· 상세 문구는 비워 두면 '상품명 / 색상 / 사이즈'로 자동 작성됩니다.\n"
+            "· 상품을 클릭해서 상세 문구, 정렬, 위치, 대표 이미지를 고르세요.\n"
+            "· 사이즈·가격·색상이 잘못 인식됐으면 [사이즈 · 가격 · 색상] 탭에서 고치세요.\n"
+            "  예) 판매가 19,200 → 5호부터 11호까지 +0 [추가] → 13호부터 17호까지 +3,200 [추가]\n"
+            "  고친 상품은 목록에 ✎ 표시가 붙습니다.\n\n"
             "[여러 줄로 쓰기 — 상품 사이에 빈 줄]\n"
-            "1983플레이후드(기)\n네이비,오트밀\n05,07,09,11 19,200\n13,15,17 22,400\n\n"
+            "상품명\n네이비,오트밀\n05,07,09,11 19,200\n13,15,17 22,400\n\n"
             "[필요할 때만 — 이 상품만 기본값과 다르게 '항목: 값']\n"
             "검색키워드: 후드,아동후드      이전판매가: 25,000\n"
             "배송: 무료 / 배송: 4,000       적립금: 3%\n"
@@ -1634,6 +2036,114 @@ class App:
             KNOWN_NAMES[:] = sorted(d for d in os.listdir(root) if os.path.isdir(os.path.join(root, d)))
         except Exception:
             KNOWN_NAMES[:] = []
+        self.fill_folder_list()
+
+    # ---------------- 간편 입력
+    def fill_folder_list(self):
+        if not hasattr(self, "flist"):
+            return
+        f = nospace(self.ffilter.get()).lower()
+        have = {nospace(p["name"]) for p in getattr(self, "products", [])}
+        sel = self.flist.curselection()
+        keep = self.flist_names[sel[0]] if sel and sel[0] < len(getattr(self, "flist_names", [])) else None
+        self.flist_names = [n for n in KNOWN_NAMES if f in nospace(n).lower()]
+        self.flist.delete(0, "end")
+        for n in self.flist_names:
+            self.flist.insert("end", ("✔  " if nospace(n) in have else "     ") + n)
+        if keep in self.flist_names:
+            i = self.flist_names.index(keep)
+            self.flist.selection_set(i)
+            self.flist.see(i)
+        if not KNOWN_NAMES:
+            self.flist.insert("end", "  위쪽 [찾기]로 사진 폴더를 고르면 상품 폴더가 여기에 나와요")
+
+    def pick_folder_item(self):
+        sel = self.flist.curselection()
+        if sel and sel[0] < len(getattr(self, "flist_names", [])):
+            self.fname.set(self.flist_names[sel[0]])
+            self.fcolor_ent.focus_set()
+
+    def show_form_rows(self):
+        self.frow_list.delete(0, "end")
+        for ss, pr in self.frows:
+            label = (f"{ss[0]}~{ss[-1]}호" if len(ss) > 2 else ",".join(ss) + ("호" if ss and ss[-1].isdigit() else "")) \
+                if ss else "사이즈 없음"
+            self.frow_list.insert("end", f"  {label}   ·   {pr:,}원      ({','.join(ss) or '-'})")
+
+    def form_add_row(self):
+        a = num(self.fprice.get())
+        if not a:
+            messagebox.showinfo("가격", "가격을 입력해 주세요.")
+            return
+        sizes = []
+        if self.ffrom.get().strip():
+            try:
+                sizes = size_range(self.ffrom.get(), self.fto.get())
+            except ValueError as e:
+                messagebox.showwarning("사이즈", str(e))
+                return
+        key = lambda x: nospace(x).lstrip("0")
+        for r in self.frows:  # 같은 사이즈가 다른 줄에 있으면 새 줄로 옮김
+            r[0] = [x for x in r[0] if key(x) not in {key(y) for y in sizes}]
+        self.frows = [r for r in self.frows if r[0] or not sizes] + [[sizes, int(float(a))]]
+        self.frows.sort(key=lambda r: (r[1], SIZE_ORDER(r[0][0]) if r[0] else 0))
+        self.show_form_rows()
+        self.ffrom.set(""); self.fto.set(""); self.fprice.set("")
+
+    def form_del_row(self):
+        sel = self.frow_list.curselection()
+        if sel:
+            del self.frows[sel[0]]
+            self.show_form_rows()
+
+    def form_clear(self, keep_name=False):
+        if not keep_name:
+            self.fname.set("")
+        self.fcolor.set(""); self.fdirect.set(""); self.fprice.set("")
+        self.ffrom.set(""); self.fto.set("")
+        self.frows = []
+        self.show_form_rows()
+
+    def form_submit(self):
+        name = self.fname.get().strip()
+        if not name:
+            messagebox.showinfo("상품명", "왼쪽 폴더 목록에서 상품을 클릭하거나 상품명을 입력해 주세요.")
+            return
+        lines = [name]
+        colors = [c for c in COLOR_SPLIT.split(self.fcolor.get().translate(FULLWIDTH).strip()) if c]
+        if colors:
+            lines.append(",".join(colors))
+        if num(self.fprice.get()):  # '+ 추가'를 안 눌렀어도 칸에 있는 값은 넣어 줌
+            self.form_add_row()
+        rows = [(list(a), b) for a, b in self.frows]
+        for part in re.split(r"\s*[/;]\s*(?=[^/;]*\d{4,}|[^/;]*\d,\d{3})", self.fdirect.get().translate(FULLWIDTH).strip()):
+            if not part.strip():
+                continue
+            kind = parse_line(part)
+            if kind[0] != "size":
+                messagebox.showwarning("직접 입력", f"'{part}' 을(를) 사이즈·가격으로 읽지 못했어요.\n예) 5,7,9,11 19200")
+                return
+            rows.append((kind[1], kind[2]))
+        if not rows:
+            messagebox.showinfo("가격", "가격을 넣어 주세요. (사이즈는 고르지 않아도 됩니다)")
+            return
+        for ss, pr in rows:
+            lines.append(f"{','.join(ss)} {pr:,}" if ss else f"가격 {pr:,}")
+        if any(nospace(p["name"]) == nospace(name) for p in self.products) and \
+                not messagebox.askyesno("상품 추가", f"'{name}' 은(는) 이미 목록에 있어요. 한 번 더 추가할까요?"):
+            return
+        cur = self.txt.get("1.0", "end").rstrip()
+        self.txt.delete("1.0", "end")
+        self.txt.insert("1.0", (cur + "\n\n" if cur else "") + "\n".join(lines) + "\n")
+        self.refresh_products(force=True)
+        self.log(f"목록에 추가: {' / '.join(lines)}")
+        self.form_clear()
+        sel = self.flist.curselection()  # 다음 폴더로 이동
+        if sel and sel[0] + 1 < len(self.flist_names):
+            self.flist.selection_clear(0, "end")
+            self.flist.selection_set(sel[0] + 1)
+            self.flist.see(sel[0] + 1)
+            self.pick_folder_item()
 
     def log(self, msg):
         self.q.put(msg)
@@ -1688,6 +2198,22 @@ class App:
                 p["ov"]["detail_pos"] = ex.get("pos", "사진 위")
             if ex.get("main"):
                 p["main"] = re.sub(r"\D", "", ex["main"])
+            if ex.get("sz"):  # 오른쪽에서 직접 고친 사이즈·가격·색상
+                sz = ex["sz"]
+                p["colors"] = sz["colors"]
+                if sz["base"] is not None:
+                    set_groups(p, sz["base"], sz["groups"])  # 사이즈 없이 판매가만 있어도 OK
+                else:
+                    p["groups"], p["base"] = [], None
+        for p in [p for p in products if p["base"] is None]:
+            self.log(f"✖ [{p['name']}] 가격이 없어서 건너뜁니다. 가격을 넣어 주세요. (사이즈는 없어도 됩니다)")
+            products.remove(p)
+        for p in products:  # 상세 문구가 비어 있으면 상품명/색상/사이즈로 자동 작성
+            if not p["ov"].get("detail_text", "").strip() and not str(settings.get("detail_text", "")).strip() \
+                    and settings.get("detail_auto", True):
+                p["ov"]["detail_text"] = auto_detail(p)
+        if not products:
+            return
         auto = self.auto_save.get()
         if auto and not messagebox.askyesno("자동 저장 확인",
                                             f"상품 {len(products)}개를 블로그페이에 바로 저장합니다.\n진행할까요?"):

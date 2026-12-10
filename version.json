@@ -1,10 +1,10 @@
 {
-  "version": "3.3.0",
-  "notes": "자동 업데이트 기능 첫 배포",
+  "version": "3.4.0",
+  "notes": "사이즈 직접 수정(오른쪽 패널) · 간편 입력 탭(폴더 클릭→상품명 자동, 사이즈 고르기/직접 입력) · 사이즈 없이 가격만 등록 · 상세 문구 자동 작성(상품명/색상/사이즈) · 대표 이미지 자동=첫 번째 사진 · 이지에디터 버튼 안 보이던 문제 수정",
   "files": {
-    "blogpay_auto.py": "74772f412da0b0efef29c6a3ad320e58395b8d1c99ecb12f8643287db5dcbb55",
+    "blogpay_auto.py": "41151355d11322dc7100c84089c8d38f70c4f132d1a9d9e190d0e83b6852699b",
     "setup_helper.py": "6560ff5df3edc7864f302350dc31fc8d753458bb0f6162bb43b0787d0fb69290",
     "run.bat": "43a435f112255315e658c52b7713c83cc6fe024c0c0504bc270f13bf92c2adfc",
-    "README.txt": "792de461696dea8cf3df231c59cf775fd8207c34849ac5753fc97f89a2cb2922"
+    "README.txt": "437aace416a7a294170114299230e4665d46703a28815b6784a4ff79248bd385"
   }
 }
