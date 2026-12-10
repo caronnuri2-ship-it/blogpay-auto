@@ -1,0 +1,10 @@
+{
+  "version": "3.3.0",
+  "notes": "자동 업데이트 기능 첫 배포",
+  "files": {
+    "blogpay_auto.py": "74772f412da0b0efef29c6a3ad320e58395b8d1c99ecb12f8643287db5dcbb55",
+    "setup_helper.py": "6560ff5df3edc7864f302350dc31fc8d753458bb0f6162bb43b0787d0fb69290",
+    "run.bat": "43a435f112255315e658c52b7713c83cc6fe024c0c0504bc270f13bf92c2adfc",
+    "README.txt": "792de461696dea8cf3df231c59cf775fd8207c34849ac5753fc97f89a2cb2922"
+  }
+}
